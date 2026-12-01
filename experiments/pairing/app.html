@@ -1,0 +1,55 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CarryOS · тест сопряжения</title><style>body{font:18px system-ui;max-width:36rem;margin:3rem auto;padding:1rem}button{font:inherit;padding:.6rem}img{display:block;width:min(18rem,100%)}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style>
+<h1>CarryOS</h1><p id="status">Подключение…</p><img id="qr" hidden alt="QR для телефона"><a id="link" hidden>Открыть приглашение</a><button id="approve" hidden>Разрешить обмен тестовым файлом</button><pre id="output"></pre>
+<script type="module">
+const el=id=>document.getElementById(id);
+const mobile=location.pathname==='/phone';
+const token=location.hash.slice(1);
+if(mobile) history.replaceState(null,'','/phone');
+const key='carryos.synthetic.v1';
+const seed='carryos baseline input\n';
+const edit='edited inside Linux\n';
+let phase=mobile?'approval':'invite', vm, initial, digest, completed=false;
+const status=text=>el('status').textContent=text;
+const hash=async text=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))),b=>b.toString(16).padStart(2,'0')).join('');
+const socket=new WebSocket(location.origin.replace(/^http/,'ws')+(mobile?'/mobile':'/desktop'));
+const send=msg=>socket.send(JSON.stringify(msg));
+if(mobile) el('output').textContent=localStorage.getItem(key)||seed;
+socket.onopen=()=>{if(mobile){status('Разрешить этому сеансу изменить синтетический файл?');el('approve').hidden=false;}};
+el('approve').onclick=()=>{el('approve').hidden=true;phase='ready';send({type:'approve',token});};
+socket.onmessage=async event=>{
+ try{
+  const m=JSON.parse(event.data);
+  if(!mobile && phase==='invite' && m.type==='invite'){
+   el('qr').src=m.qr;el('qr').hidden=false;el('link').href=m.link;el('link').hidden=false;
+   status('Отсканируйте QR телефоном в той же сети');phase='file';
+  }else if(mobile && phase==='ready' && m.type==='ready'){
+   initial=localStorage.getItem(key)??seed;
+   phase='save';send({type:'file',text:initial});status('Файл передан');
+  }else if(!mobile && phase==='file' && m.type==='file'){
+   phase='editing';el('qr').hidden=true;el('link').hidden=true;
+   if(typeof m.text!=='string'||m.text.length>2048) throw Error('Размер тестового файла');
+   const {createKernel,MemoryFs}=await import('/sdk/web.mjs');
+   const fs=new MemoryFs({'test.txt':m.text});
+   vm=await createKernel({mounts:{'/work':fs}});
+   if(socket.readyState!==1){await vm.stop();return;}
+   const r=await vm.exec('sh',['-c','printf "%s" "$1" >> /work/test.txt','carryos',edit]);
+   if(r.exitCode!==0)throw Error('Ошибка записи Linux');
+   const text=fs.readText('/test.txt');digest=await hash(text);
+   phase='ack';send({type:'save',text,digest});status('Ожидаю подтверждения записи');
+  }else if(mobile && phase==='save' && m.type==='save'){
+   phase='writing';
+   if(m.text!==initial+edit || await hash(m.text)!==m.digest || (localStorage.getItem(key)??seed)!==initial)throw Error('Конфликт версии или хеша');
+   localStorage.setItem(key,m.text);
+   const saved=localStorage.getItem(key);
+   if(saved!==m.text)throw Error('Ошибка чтения после записи');
+   const receipt=await hash(saved);
+   send({type:'ack',digest:receipt});completed=true;
+   status('Сохранено на телефоне');el('output').textContent=saved;
+  }else if(!mobile && phase==='ack' && m.type==='ack' && m.digest===digest){
+   completed=true;status('Запись подтверждена');el('output').textContent=digest;socket.close();
+  }else throw Error('Неожиданное сообщение');
+ }catch(e){status('Ошибка: '+e.message);socket.close();}
+};
+socket.onclose=()=>{el('approve').hidden=true;el('qr').hidden=true;el('link').hidden=true;if(vm)vm.stop();if(!completed)status('Сеанс закрыт без подтверждения');};
+</script></html>
