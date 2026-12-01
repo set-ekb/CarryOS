@@ -41,3 +41,9 @@ python disconnect-test.py
 ```
 
 Physical Android trust, camera focus and background behavior remain untested. The current disconnect policy ends the guest immediately on detected loss; reconnect requires a new invitation.
+
+## Desktop loss and a new desktop, checkpoint 1.4
+
+An active desktop probes the relay every three seconds. Only the matching reply renews its 12-second lease. On expiry the page closes the session and stops the guest locally. The test suppressed all return-path application frames after the desktop sent its edit, leaving TLS connected and the phone responsive. It checked local timeout, guest exit and absence of a receipt. Server pings still cover a silent phone. Timer scheduling depends on the browser; a frozen page cannot guarantee real-time termination.
+
+The same mobile browser also scanned a fresh invitation from a second, isolated desktop context. The second guest received the last confirmed 43-byte file and returned 63 bytes after its own edit. Both receipts matched independent hashes on reload. Reopening a new QR in an existing phone tab previously reused the old session because the URL changed only in its fragment. The mobile page now starts a fresh session for that navigation. This tests file continuity, not VM snapshot migration.
