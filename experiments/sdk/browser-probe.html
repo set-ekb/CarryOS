@@ -1,0 +1,22 @@
+<!doctype html><meta charset="utf-8"><title>CarryOS SDK file probe</title>
+<pre id="result">Starting</pre>
+<script type="module">
+const result = document.querySelector('#result');
+let vm;
+try {
+  const {createKernel, MemoryFs} = await import('./node_modules/unkernel/dist/web.mjs');
+  const before = 'carryos baseline input\n';
+  const files = new MemoryFs({'test.txt': before});
+  vm = await createKernel({mounts: {'/work': files}});
+  const edit = await vm.exec('sh', ['-c', 'cat /work/test.txt && echo "edited inside Debian" >> /work/test.txt']);
+  if (edit.exitCode !== 0 || edit.stdout !== before) throw Error('Guest read or edit failed');
+  const bytes = files.readFile('/test.txt');
+  const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)), b => b.toString(16).padStart(2,'0')).join('');
+  if (hash !== '2bdea15341281300e4d47db48e360856126f46e73ac16198f9a44deddee1ed6e') throw Error('Digest mismatch');
+  result.textContent = 'PASS ' + bytes.length + ' bytes ' + hash;
+} catch (error) {
+  result.textContent = 'FAIL ' + error.message;
+} finally {
+  if (vm) await vm.stop();
+}
+</script>
