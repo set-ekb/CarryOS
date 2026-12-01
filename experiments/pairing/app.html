@@ -10,6 +10,14 @@ const key='carryos.synthetic.v1';
 const seed='carryos baseline input\n';
 const edit='edited inside Linux\n';
 let phase=mobile?'approval':'invite', vm, initial, digest, completed=false;
+async function stopGuest(){
+  const guest=vm;
+  if(!guest)return;
+  vm=undefined;
+  await guest.stop();
+  await guest.exited;
+  document.body.dataset.guest='stopped';
+}
 const status=text=>el('status').textContent=text;
 const hash=async text=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))),b=>b.toString(16).padStart(2,'0')).join('');
 const socket=new WebSocket(location.origin.replace(/^http/,'ws')+(mobile?'/mobile':'/desktop'));
@@ -32,7 +40,7 @@ socket.onmessage=async event=>{
    const {createKernel,MemoryFs}=await import('/sdk/web.mjs');
    const fs=new MemoryFs({'test.txt':m.text});
    vm=await createKernel({mounts:{'/work':fs}});
-   if(socket.readyState!==1){await vm.stop();return;}
+   if(socket.readyState!==WebSocket.OPEN){await stopGuest();return;}
    const r=await vm.exec('sh',['-c','printf "%s" "$1" >> /work/test.txt','carryos',edit]);
    if(r.exitCode!==0)throw Error('Ошибка записи Linux');
    const text=fs.readText('/test.txt');digest=await hash(text);
@@ -51,5 +59,5 @@ socket.onmessage=async event=>{
   }else throw Error('Неожиданное сообщение');
  }catch(e){status('Ошибка: '+e.message);socket.close();}
 };
-socket.onclose=()=>{el('approve').hidden=true;el('qr').hidden=true;el('link').hidden=true;if(vm)vm.stop();if(!completed)status('Сеанс закрыт без подтверждения');};
+socket.onclose=()=>{el('approve').hidden=true;el('qr').hidden=true;el('link').hidden=true;if(!completed)status('Сеанс закрыт без подтверждения');void stopGuest();};
 </script></html>
