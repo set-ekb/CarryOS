@@ -69,6 +69,12 @@ ws.on('connection',(s,req) => {
   s.on('message',raw=>{
     try {
       const msg=JSON.parse(raw);
+      if (msg.type === 'probe') {
+        if (req.url !== '/desktop' || !Number.isSafeInteger(msg.id)) return s.close(1008,'Invalid probe');
+        send(s,{type:'relay-alive', id:msg.id});
+        return;
+      }
+      if (msg.type === 'relay-alive') return s.close(1008,'Reserved message');
       if (!s.peer) {
         const desk=invites.get(msg.token);
         if (req.url!=='/mobile' || msg.type!=='approve' || !desk || desk.readyState!==WebSocket.OPEN) return s.close(1008,'Invalid invite');
