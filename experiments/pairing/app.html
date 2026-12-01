@@ -5,7 +5,12 @@
 const el=id=>document.getElementById(id);
 const mobile=location.pathname==='/phone';
 const token=location.hash.slice(1);
-if(mobile) history.replaceState(null,'','/phone');
+if(mobile){
+  history.replaceState(null,'','/phone');
+  window.addEventListener('hashchange',()=>{
+    if(location.hash.length>1)location.reload();
+  });
+}
 const key='carryos.synthetic.v1';
 const seed='carryos baseline input\n';
 const edit='edited inside Linux\n';
@@ -22,12 +27,42 @@ const status=text=>el('status').textContent=text;
 const hash=async text=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))),b=>b.toString(16).padStart(2,'0')).join('');
 const socket=new WebSocket(location.origin.replace(/^http/,'ws')+(mobile?'/mobile':'/desktop'));
 const send=msg=>socket.send(JSON.stringify(msg));
+let ended=false, probeId=0, pendingProbe=false, lastReply=0, watchdog;
+const leaseMs=12000;
+function finish(){
+  if(ended)return;
+  ended=true;
+  clearInterval(watchdog);
+  for(const id of ['approve','qr','link'])el(id).hidden=true;
+  if(!completed)status('Сеанс закрыт без подтверждения');
+  void stopGuest();
+}
+function checkRelay(){
+  if(mobile || ended || socket.readyState!==WebSocket.OPEN)return;
+  if(Date.now()-lastReply>=leaseMs){
+    document.body.dataset.disconnect='relay-timeout';
+    finish();
+    socket.close();
+  }else if(!pendingProbe){
+    pendingProbe=true;
+    send({type:'probe',id:++probeId});
+  }
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkRelay();});
 if(mobile) el('output').textContent=localStorage.getItem(key)||seed;
-socket.onopen=()=>{if(mobile){status('Разрешить этому сеансу изменить синтетический файл?');el('approve').hidden=false;}};
+socket.onopen=()=>{if(!mobile){
+  lastReply=Date.now();watchdog=setInterval(checkRelay,3000);checkRelay();
+}if(mobile){status('Разрешить этому сеансу изменить синтетический файл?');el('approve').hidden=false;}};
 el('approve').onclick=()=>{el('approve').hidden=true;phase='ready';send({type:'approve',token});};
 socket.onmessage=async event=>{
  try{
+  if(ended)return;
+  if(!mobile && Date.now()-lastReply>=leaseMs){checkRelay();return;}
   const m=JSON.parse(event.data);
+  if(!mobile && m.type==='relay-alive'){
+    if(pendingProbe && m.id===probeId){pendingProbe=false;lastReply=Date.now();}
+    return;
+  }
   if(!mobile && phase==='invite' && m.type==='invite'){
    el('qr').src=m.qr;el('qr').hidden=false;el('link').href=m.link;el('link').hidden=false;
    status('Отсканируйте QR телефоном в той же сети');phase='file';
@@ -40,10 +75,11 @@ socket.onmessage=async event=>{
    const {createKernel,MemoryFs}=await import('/sdk/web.mjs');
    const fs=new MemoryFs({'test.txt':m.text});
    vm=await createKernel({mounts:{'/work':fs}});
-   if(socket.readyState!==WebSocket.OPEN){await stopGuest();return;}
+   if(ended || socket.readyState!==WebSocket.OPEN){await stopGuest();return;}
    const r=await vm.exec('sh',['-c','printf "%s" "$1" >> /work/test.txt','carryos',edit]);
    if(r.exitCode!==0)throw Error('Ошибка записи Linux');
    const text=fs.readText('/test.txt');digest=await hash(text);
+   if(ended)return;
    phase='ack';send({type:'save',text,digest});status('Ожидаю подтверждения записи');
   }else if(mobile && phase==='save' && m.type==='save'){
    phase='writing';
@@ -57,7 +93,7 @@ socket.onmessage=async event=>{
   }else if(!mobile && phase==='ack' && m.type==='ack' && m.digest===digest){
    completed=true;status('Запись подтверждена');el('output').textContent=digest;socket.close();
   }else throw Error('Неожиданное сообщение');
- }catch(e){status('Ошибка: '+e.message);socket.close();}
+ }catch(e){if(ended)return;status('Ошибка: '+e.message);socket.close();}
 };
-socket.onclose=()=>{el('approve').hidden=true;el('qr').hidden=true;el('link').hidden=true;if(!completed)status('Сеанс закрыт без подтверждения');void stopGuest();};
+socket.onclose=finish;
 </script></html>
