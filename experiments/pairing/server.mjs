@@ -36,9 +36,22 @@ server.on('upgrade',(req,socket,head) => {
   if (req.headers.origin !== origin.origin || !['/desktop','/mobile'].includes(req.url) || ws.clients.size >= 32) return socket.destroy();
   ws.handleUpgrade(req,socket,head,client => ws.emit('connection',client,req));
 });
+// A silent handset can disappear without sending a WebSocket close frame.
+const heartbeat = setInterval(() => {
+  for (const client of ws.clients) {
+    if (client.awaitingPong) {
+      client.terminate();
+    } else if (client.readyState === WebSocket.OPEN) {
+      client.awaitingPong = true;
+      client.ping();
+    }
+  }
+}, 5000);
+heartbeat.unref();
 const invites = new Map();
 const send = (s,m) => s.send(JSON.stringify(m));
 ws.on('connection',(s,req) => {
+  s.on('pong', () => { s.awaitingPong = false; });
   s.on('error',()=>s.terminate());
   const timer = setTimeout(()=>s.close(1008,'Pairing expired'),120000);
   let token;
