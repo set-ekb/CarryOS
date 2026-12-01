@@ -18,7 +18,7 @@ import WebSocket from 'ws';
 import {readFileSync} from 'node:fs';
 const options=JSON.parse(readFileSync(0,'utf8'));
 const s=new WebSocket(options.origin.replace(/^https:/,'wss:')+'/mobile',{
-  origin:options.origin, ca:readFileSync(process.env.TLS_CERT), autoPong:false
+  origin:options.origin, ca:readFileSync(process.env.TLS_CERT), autoPong:options.mode==='desktop-silent'
 });
 s.on('open',()=>s.send(JSON.stringify({type:'approve',token:options.token})));
 s.on('message',bytes=>{
@@ -35,8 +35,22 @@ with sync_playwright() as playwright:
         executable_path=os.getenv("CHROMIUM_BIN"),
         args=["--ignore-certificate-errors-spki-list=" + os.environ["TEST_SPKI"]],
     )
-    for mode in ("complete", "close", "silent"):
+    for mode in ("complete", "close", "silent", "desktop-silent"):
         desktop = browser.new_page()
+        if mode == "desktop-silent":
+            # Drop inbound application frames after the guest has sent its edit.
+            # Keep the actual TLS socket and the mobile peer alive.
+            def cut_return_path(route):
+                relay = route.connect_to_server()
+                cut = False
+                def from_desktop(frame):
+                    nonlocal cut
+                    if json.loads(frame)["type"] == "save":
+                        cut = True
+                    relay.send(frame)
+                route.on_message(from_desktop)
+                relay.on_message(lambda frame: None if cut else route.send(frame))
+            desktop.route_web_socket("**/desktop", cut_return_path)
         desktop.goto(origin)
         qr = desktop.locator("#qr")
         expect(qr).to_be_visible()
@@ -52,15 +66,34 @@ with sync_playwright() as playwright:
             saved = mobile.locator("#output").text_content()
             assert saved == "carryos baseline input\nedited inside Linux\n"
             assert hashlib.sha256(saved.encode()).hexdigest() == desktop.locator("#output").text_content()
+            # A fresh desktop must start from the phone's acknowledged revision.
+            other = browser.new_page()
+            other.goto(origin)
+            qr2 = other.locator("#qr")
+            expect(qr2).to_be_visible()
+            second_invite = zxingcpp.read_barcode(Image.open(io.BytesIO(qr2.screenshot()))).text
+            assert second_invite != invite
+            mobile.goto(second_invite)
+            mobile.locator("#approve").click()
+            expect(other.locator("#status")).to_have_text("Запись подтверждена")
+            mobile.reload()
+            second = mobile.locator("#output").text_content()
+            assert second == saved + "edited inside Linux\n"
+            assert hashlib.sha256(second.encode()).hexdigest() == other.locator("#output").text_content()
+            expect(other.locator("body")).to_have_attribute("data-guest","stopped")
+            other.close()
             mobile.close()
+            print("PASS second desktop", len(second.encode()), "bytes", flush=True)
         else:
             with subprocess.Popen(["node","--input-type=module","-e",peer],
                                   stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as proc:
                 try:
                     proc.stdin.write(json.dumps(dict(origin=origin, token=urlsplit(invite).fragment, mode=mode)))
                     proc.stdin.close()
-                    expect(desktop.locator("#status")).to_have_text("Сеанс закрыт без подтверждения",timeout=15000)
+                    expect(desktop.locator("#status")).to_have_text("Сеанс закрыт без подтверждения",timeout=21000)
                     assert desktop.locator("#output").text_content() == ""
+                    if mode == "desktop-silent":
+                        expect(desktop.locator("body")).to_have_attribute("data-disconnect","relay-timeout")
                     assert proc.wait(timeout=3) == 0
                     assert proc.stdout.read().strip() == "SAVE_RECEIVED"
                 finally:
