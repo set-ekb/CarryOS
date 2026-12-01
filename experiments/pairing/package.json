@@ -1,0 +1,1 @@
+{"name":"carryos-lan-probe","private":true,"type":"module","scripts":{"start":"node server.mjs"},"dependencies":{"unkernel":"0.3.0-261130-3ef745b","qrcode":"1.5.4","ws":"8.18.3"}}
